@@ -1,0 +1,148 @@
+
+services:
+
+  # ==========================================
+  # FRONTEND - SvelteKit / Node.js / Plotly.js
+  # ==========================================
+  frontend:
+    image: node:26-alpine
+    container_name: mbi-frontend
+    working_dir: /app
+
+    ports:
+      - "5173:5173"
+
+    volumes:
+      - ./frontend:/app
+      - frontend-node-modules:/app/node_modules
+
+    environment:
+      API_INTERNAL_URL: http://api:8000
+
+    command: >
+      sh -c "npm ci &&
+             npm run dev -- --host 0.0.0.0"
+
+    depends_on:
+      api:
+        condition: service_started
+
+    networks:
+      - frontend-network
+
+    restart: unless-stopped
+
+
+  # ==========================================
+  # DATA LOADER - Batch data ingestion
+  # ==========================================
+  data-loader:
+    image: python:3.15-slim-trixie
+    container_name: mbi-data-loader
+    working_dir: /app
+
+    volumes:
+      - ./data-loader:/app
+      - ./data:/data:ro
+
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB}
+
+    entrypoint:
+      - /bin/sh
+      - -c
+      - pip install --no-cache-dir -r requirements.txt && exec "$@"
+      - --
+
+    command: ["python", "main.py"]
+
+    depends_on:
+      database:
+        condition: service_healthy
+
+    networks:
+      - data-network
+      - internet
+
+    profiles:
+      - ingestion
+
+    restart: "no"
+
+
+  # ==========================================
+  # API - FastAPI / Python / Plotly
+  # ==========================================
+  api:
+    image: python:3.15-slim-trixie
+    container_name: mbi-api
+    working_dir: /app
+
+    volumes:
+      - ./api:/app
+
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB}
+
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+    depends_on:
+      database:
+        condition: service_healthy
+
+    networks:
+      - frontend-network
+      - data-network
+
+    restart: unless-stopped
+
+
+  # ==========================================
+  # DATABASE - PostgreSQL
+  # ==========================================
+  database:
+    image: postgres:19-trixie
+    container_name: mbi-database
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+
+    volumes:
+      - postgres-data:/var/lib/postgresql
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+    networks:
+      - data-network
+
+    restart: unless-stopped
+
+
+# ==========================================
+# VOLUMES
+# ==========================================
+volumes:
+  postgres-data:
+  frontend-node-modules:
+
+
+# ==========================================
+# NETWORKS
+# ==========================================
+networks:
+  frontend-network:
+
+  data-network:
+    internal: true
+
+  internet:
