@@ -21,7 +21,7 @@ venv/
 .ruff_cache/
 
 # Environment files
-.env.*
+.env
 !.env.example
 !.env.test
 
