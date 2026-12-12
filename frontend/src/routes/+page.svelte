@@ -257,33 +257,6 @@
 			{/if}
 		</section>
 
-		<details class="panel quality-panel">
-			<summary>
-				<span><span class="eyebrow">PIPELINE</span><strong>Data quality and source notes</strong></span>
-				<span class="period-label">Booking data: {dashboard.data_period.start} — {dashboard.data_period.end}</span>
-			</summary>
-			<div class="table-wrap">
-				<table>
-					<thead><tr><th>Source</th><th>Check</th><th>Value</th><th>Details</th></tr></thead>
-					<tbody>
-						{#each dashboard.data_quality as item}
-							<tr>
-								<td>{item.source}</td>
-								<td>{item.metric.replaceAll('_', ' ')}</td>
-								<td>{number(item.value)}</td>
-								<td>{item.details}</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-			<ul class="limitations">
-				{#each dashboard.limitations as limitation}
-					<li>{limitation}</li>
-				{/each}
-			</ul>
-		</details>
-
 		<footer>
 			<span>Data loaded through the Docker ETL pipeline into PostgreSQL.</span>
 			<span>2027 revenue goal: €400,000 · no goal progress shown without 2027 actuals.</span>
@@ -387,12 +360,6 @@
 	.fine-print { color: #84918d; font-size: 11px; line-height: 1.6; }
 	.attribution-note { margin: -8px 0 16px; }
 	.empty-state { padding: 28px 8px; color: #8a9692; text-align: center; }
-	.quality-panel summary { display: flex; align-items: center; justify-content: space-between; gap: 15px; cursor: pointer; list-style: none; }
-	.quality-panel summary::-webkit-details-marker { display: none; }
-	.quality-panel summary > span:first-child { display: grid; gap: 2px; }
-	.quality-panel summary strong { font-size: 15px; }
-	.quality-panel[open] summary { margin-bottom: 18px; }
-	.limitations { margin: 15px 0 0; padding-left: 18px; color: #84918d; font-size: 11px; line-height: 1.7; }
 	footer { display: flex; justify-content: space-between; gap: 14px; padding: 4px 2px; color: #8a9692; font-size: 10px; }
 	.login-shell { display: grid; min-height: 100vh; place-items: center; padding: 24px; }
 	.login-card { width: min(420px, 100%); padding: 32px; border: 1px solid #e8edeb; border-radius: 16px; background: white; box-shadow: 0 12px 40px #18382c0d; }
@@ -418,7 +385,6 @@
 		.kpi-grid { gap: 9px; }
 		.kpi-card { min-height: 120px; padding: 13px; }
 		.panel { padding: 15px; }
-		.quality-panel summary { align-items: start; flex-direction: column; }
 		footer { flex-direction: column; }
 	}
 </style>
