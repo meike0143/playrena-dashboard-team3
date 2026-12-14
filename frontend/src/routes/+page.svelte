@@ -122,7 +122,7 @@
 			<article class="kpi-card">
 				<span class="kpi-label">Bookings</span>
 				<strong class="kpi-value">{number(dashboard.summary.bookings)}</strong>
-				<span class="kpi-note">The Booking records in this month</span>
+				<span class="kpi-note">The number of booking records in this month</span>
 			</article>
 			<article class="kpi-card">
 				<span class="kpi-label">Reported revenue</span>
@@ -132,6 +132,7 @@
 			<article class="kpi-card">
 				<span class="kpi-label">Money spent on Ads</span>
 				<strong class="kpi-value">{money(totalAdSpend)}</strong>
+        <span class="kpi-note">The amount of money spent on ads</span>
 			</article>
 		</section>
 
@@ -153,10 +154,6 @@
 						{/if}
 					{/each}
 				</div>
-				<p class="fine-print">
-					Activities containing “bedrijfsuitje” are classified as business; other named activities as customer.
-					Missing or unspecified activities are not included in these counts.
-				</p>
 			</section>
 
 			<section class="panel">
@@ -176,10 +173,6 @@
 						{/if}
 					{/each}
 				</div>
-				<p class="fine-print">
-					Based on “Aangemaakt door”: Gast is booked ahead; Werknemer is a walk-in. Other or missing values
-					aren't shown.
-				</p>
 			</section>
 		</div>
 
