@@ -1,4 +1,6 @@
 <script>
+	import playrenaLogo from '#lib/assets/playrena_logo.svg';
+
 	let { data, form } = $props();
 
 	const dashboard = $derived(data.dashboard);
@@ -10,11 +12,21 @@
 	const adSpendComplete = $derived(dashboard.advertising.every((row) => row.spend_complete));
 	const dailyTrend = $derived.by(() => {
 		const bookingsByDate = new Map(dashboard.trend.map((day) => [day.date, day.bookings]));
+		const holidaysByDate = new Map();
+		for (const holiday of dashboard.holidays) {
+			const holidays = holidaysByDate.get(holiday.date) || [];
+			if (!holidays.includes(holiday.name)) holidays.push(holiday.name);
+			holidaysByDate.set(holiday.date, holidays);
+		}
 		const [year, month] = data.selectedMonth.split('-').map(Number);
 		const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
 		return Array.from({ length: daysInMonth }, (_, index) => {
 			const date = `${data.selectedMonth}-${String(index + 1).padStart(2, '0')}`;
-			return { date, bookings: bookingsByDate.get(date) || 0 };
+			return {
+				date,
+				bookings: bookingsByDate.get(date) || 0,
+				holidays: holidaysByDate.get(date) || []
+			};
 		});
 	});
 	const maximumBookings = $derived(
@@ -43,6 +55,11 @@
 		return new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 }).format(value);
 	}
 
+	function dayTitle(day) {
+		const holidayNames = day.holidays.join(', ');
+		return `${day.date}: ${day.bookings} bookings${holidayNames ? ` · ${holidayNames}` : ''}`;
+	}
+
 	function monthLabel(value) {
 		return new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric' }).format(
 			new Date(`${value}-01T00:00:00`)
@@ -62,7 +79,7 @@
 <main class="shell">
 	<header class="topbar">
 		<a class="brand" href="/" aria-label="PlayRena dashboard home">
-			<span class="brand-mark">P</span>
+			<img class="brand-logo" src={playrenaLogo} alt="" />
 			<span>playrena<span class="brand-dot">.</span></span>
 		</a>
 		<div class="topbar-meta">
@@ -151,14 +168,17 @@
 				</div>
 				<div class="booking-method-grid">
 					{#each dashboard.booking_method_breakdown as item}
-						<div class="booking-type-card">
-							<span>{item.type}</span>
-							<strong>{number(item.bookings)}</strong>
-						</div>
+						{#if item.type !== 'Unknown'}
+							<div class="booking-type-card">
+								<span>{item.type}</span>
+								<strong>{number(item.bookings)}</strong>
+							</div>
+						{/if}
 					{/each}
 				</div>
 				<p class="fine-print">
-					Based on “Aangemaakt door”: Gast is booked ahead; Werknemer is a walk-in.
+					Based on “Aangemaakt door”: Gast is booked ahead; Werknemer is a walk-in. Other or missing values
+					aren't shown.
 				</p>
 			</section>
 		</div>
@@ -180,16 +200,49 @@
 					</div>
 					<div class="bar-chart">
 						{#each dailyTrend as day}
-							<div class="bar-column" title={`${day.date}: ${day.bookings} bookings`}>
+							<div
+								class="bar-column"
+								class:holiday={day.holidays.length > 0}
+								title={dayTitle(day)}
+							>
 								<div class="bar" style={`height:${Math.max(3, (day.bookings / maximumBookings) * 100)}%`}></div>
 								<span>{Number(day.date.slice(8))}</span>
 							</div>
 						{/each}
 					</div>
 				</div>
+				<div class="chart-legend">
+					<span><i></i>Regular day</span>
+					<span><i class="holiday-key"></i>Public holiday or school vacation</span>
+				</div>
 			{:else}
 				<p class="empty-state">No booking dates are available in this month.</p>
 			{/if}
+		</section>
+
+		<section class="panel">
+			<div class="panel-heading">
+				<div>
+					<p class="eyebrow">HOLIDAYS</p>
+					<h2>Bookings on holidays and school vacations</h2>
+				</div>
+			</div>
+			<div class="weather-comparison">
+				<div>
+					<span>Holiday / vacation days</span>
+					<strong>{number(dashboard.holiday_comparison.holiday_average_bookings)}</strong>
+					<small>average bookings · {dashboard.holiday_comparison.holiday_days} observed days</small>
+				</div>
+				<div>
+					<span>Other observed days</span>
+					<strong>{number(dashboard.holiday_comparison.other_average_bookings)}</strong>
+					<small>average bookings · {dashboard.holiday_comparison.other_days} days</small>
+				</div>
+			</div>
+			<p class="fine-print">
+				Includes national public holidays and South-region school vacations for Roosendaal.
+				{dashboard.holiday_comparison.note}
+			</p>
 		</section>
 
 		<div class="two-column">
@@ -287,7 +340,7 @@
 <main class="login-shell">
 	<section class="login-card">
 		<a class="brand login-brand" href="/" aria-label="PlayRena dashboard home">
-			<span class="brand-mark">P</span>
+			<img class="brand-logo" src={playrenaLogo} alt="" />
 			<span>playrena<span class="brand-dot">.</span></span>
 		</a>
 		<p class="eyebrow">PlayRena Management Dashboard</p>
@@ -332,21 +385,21 @@
 		border-bottom: 1px solid #e8edeb;
 	}
 	.brand { display: flex; align-items: center; gap: 10px; color: inherit; font-size: 18px; font-weight: 750; text-decoration: none; }
-	.brand-mark { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 11px; background: #136f57; color: white; }
-	.brand-dot { color: #15966b; }
+	.brand-logo { width: 38px; height: 42px; object-fit: contain; }
+	.brand-dot { color: #00a6c2; }
 	.topbar-meta { display: flex; align-items: center; gap: 8px; color: #62726e; font-size: 12px; }
-	.live-dot { width: 8px; height: 8px; border-radius: 50%; background: #15966b; }
+	.live-dot { width: 8px; height: 8px; border-radius: 50%; background: #00a6c2; }
 	.topbar-meta form { margin-left: 8px; }
 	.sign-out { height: 32px; padding: 0 11px; border: 1px solid #dfe7e4; background: white; color: #344842; font-size: 11px; }
 	.content { width: min(1200px, calc(100% - 48px)); margin: 0 auto; padding: 38px 0 24px; }
 	.heading { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
-	.eyebrow { margin: 0 0 8px; color: #168263; font-size: 10px; font-weight: 800; letter-spacing: .13em; }
+	.eyebrow { margin: 0 0 8px; color: #007f95; font-size: 10px; font-weight: 800; letter-spacing: .13em; }
 	h1 { margin: 0; font-size: clamp(26px, 4vw, 36px); letter-spacing: -.04em; }
 	.subtitle { margin: 8px 0 0; color: #73817e; }
 	.date-filter { display: flex; align-items: end; gap: 8px; }
 	.date-filter label { display: grid; gap: 5px; color: #73817e; font-size: 11px; }
 	input { padding: 9px; border: 1px solid #dfe7e4; border-radius: 8px; background: #fff; color: #243531; }
-	button { height: 37px; padding: 0 14px; border: 0; border-radius: 8px; background: #136f57; color: white; font-weight: 700; cursor: pointer; }
+	button { height: 37px; padding: 0 14px; border: 0; border-radius: 8px; background: #e84e0f; color: #172a26; font-weight: 700; cursor: pointer; }
 	.notice { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; padding: 13px 15px; border: 1px solid #efdfb9; border-radius: 10px; background: #fff9e9; color: #775a1b; }
 	.kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
 	.kpi-card, .panel { border: 1px solid #e8edeb; border-radius: 13px; background: #fff; box-shadow: 0 3px 14px #18382c08; }
@@ -357,9 +410,10 @@
 	.panel { margin-bottom: 16px; padding: 20px; }
 	.booking-type-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 	.booking-method-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-	.booking-type-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 9px; background: #f5f8f7; }
+	.booking-type-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 9px; background: #edf8fa; }
 	.booking-type-card span { color: #667772; font-size: 11px; }
 	.booking-type-card strong { font-size: 22px; }
+	.booking-type-card:nth-child(2) { background: #fff3e9; }
 	.panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 	h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
 	.panel-heading .eyebrow { margin-bottom: 5px; }
@@ -368,8 +422,13 @@
 	.chart-y { display: flex; width: 26px; flex-direction: column; justify-content: space-between; padding: 4px 0 27px; color: #91a09a; font-size: 10px; text-align: right; }
 	.bar-chart { display: flex; flex: 1; align-items: end; gap: 3px; overflow-x: auto; padding: 0 0 24px; border-bottom: 1px solid #e8edeb; background: repeating-linear-gradient(to bottom, transparent 0, transparent 75px, #eef2f0 76px); }
 	.bar-column { display: flex; min-width: 22px; height: 100%; flex: 1; flex-direction: column; align-items: center; justify-content: end; gap: 6px; }
-	.bar { width: min(20px, 70%); min-height: 3px; border-radius: 5px 5px 0 0; background: #1a9a70; }
+	.bar { width: min(20px, 70%); min-height: 3px; border-radius: 5px 5px 0 0; background: #e84e0f; }
+	.bar-column.holiday .bar { background: #00a6c2; }
 	.bar-column span { height: 14px; color: #87938f; font-size: 9px; white-space: nowrap; }
+	.chart-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 0 38px; color: #73817e; font-size: 10px; }
+	.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+	.chart-legend i { width: 9px; height: 9px; border-radius: 50%; background: #e84e0f; }
+	.chart-legend .holiday-key { background: #00a6c2; }
 	.two-column { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 	.two-column .panel { min-width: 0; }
 	.table-wrap { overflow-x: auto; }
@@ -378,7 +437,7 @@
 	td { padding: 12px; border-top: 1px solid #eff2f1; color: #445550; font-size: 12px; }
 	td:first-child { color: #263832; font-weight: 650; }
 	.weather-comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-	.weather-comparison > div { display: flex; flex-direction: column; padding: 13px; border-radius: 9px; background: #f5f8f7; }
+	.weather-comparison > div { display: flex; flex-direction: column; padding: 13px; border-radius: 9px; background: #edf8fa; }
 	.weather-comparison span { color: #667772; font-size: 11px; }
 	.weather-comparison strong { margin: 10px 0 3px; font-size: 25px; }
 	.weather-comparison small { color: #8a9692; font-size: 10px; }

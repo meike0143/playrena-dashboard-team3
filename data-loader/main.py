@@ -1,15 +1,16 @@
+import calendar
 import json
 import os
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
 import pandas as pd
-from sqlalchemy import Date, Float, Integer, URL, create_engine, text
+from sqlalchemy import Boolean, Date, Float, Integer, String, URL, create_engine, text
 
 
 DATA_DIR = Path("/data")
@@ -18,6 +19,7 @@ GOOGLE_ADS_FILE = DATA_DIR / "Campaign_Performance_Playrena_20261120.csv"
 META_ADS_FILE = DATA_DIR / "Naamloos-rapport-Okt-25-2023-tot-Nov-25-2026.csv"
 BOOKING_SHEET = "Alle reserveringen"
 WEATHER_URL = "https://archive-api.open-meteo.com/v1/archive"
+HOLIDAYS_API_URL = "https://openholidaysapi.org"
 
 
 def normalize_name(value):
@@ -449,6 +451,82 @@ def load_weather(start_date, end_date):
     )
 
 
+def holiday_date_ranges(start_date, end_date):
+    current = max(start_date, date(2020, 1, 1))
+    while current <= end_date:
+        range_end = min(end_date, date(current.year + 2, 12, 31))
+        yield current, range_end
+        current = range_end + timedelta(days=1)
+
+
+def load_holidays(start_date, end_date):
+    records = set()
+    endpoints = {
+        "PublicHolidays": "Public holiday",
+        "SchoolHolidays": "School vacation",
+    }
+
+    for range_start, range_end in holiday_date_ranges(start_date, end_date):
+        for endpoint, holiday_type in endpoints.items():
+            params = urlencode(
+                {
+                    "countryIsoCode": "NL",
+                    "languageIsoCode": "NL",
+                    "validFrom": range_start.isoformat(),
+                    "validTo": range_end.isoformat(),
+                }
+            )
+            request_url = f"{HOLIDAYS_API_URL}/{endpoint}?{params}"
+            try:
+                with urlopen(request_url, timeout=60) as response:
+                    events = json.loads(response.read().decode("utf-8"))
+            except HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")
+                raise RuntimeError(
+                    f"OpenHolidays API rejected {range_start} through {range_end} "
+                    f"(HTTP {exc.code}): {body}"
+                ) from exc
+
+            if not isinstance(events, list):
+                raise ValueError(f"OpenHolidays API returned an invalid response for {endpoint}")
+
+            for event in events:
+                name = next(
+                    (item["text"] for item in event.get("name", []) if item.get("language") == "NL"),
+                    None,
+                )
+                if not name:
+                    raise ValueError(f"OpenHolidays event {event.get('id', '<unknown>')} has no Dutch name")
+                event_start = max(date.fromisoformat(event["startDate"]), range_start)
+                event_end = min(date.fromisoformat(event["endDate"]), range_end)
+                region_codes = sorted(
+                    {
+                        item["code"]
+                        for item in event.get("groups", []) + event.get("subdivisions", [])
+                        if item.get("code")
+                    }
+                )
+                region_scope = ",".join(region_codes)
+                nationwide = bool(event.get("nationwide", False))
+                current_date = event_start
+                while current_date <= event_end:
+                    records.add(
+                        (
+                            current_date,
+                            name,
+                            holiday_type,
+                            region_scope,
+                            nationwide,
+                        )
+                    )
+                    current_date += timedelta(days=1)
+
+    return pd.DataFrame(
+        sorted(records),
+        columns=["holiday_date", "holiday_name", "holiday_type", "region_codes", "nationwide"],
+    )
+
+
 def main():
     bookings, quality, raw_bookings = load_bookings()
     if bookings.empty:
@@ -466,6 +544,10 @@ def main():
     max_date = max(bookings["booking_date"])
     weather_end = min(max_date, datetime.now(timezone.utc).date())
     weather = load_weather(min_date, weather_end)
+    today = datetime.now(timezone.utc).date()
+    current_month_end = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+    holiday_end = max(max_date, current_month_end)
+    holidays = load_holidays(min_date, holiday_end)
 
     quality.extend(
         [
@@ -486,6 +568,12 @@ def main():
                 "metric": "weather_days_loaded",
                 "value": len(weather),
                 "details": f"Roosendaal area daily observations from {min_date} through {weather_end}",
+            },
+            {
+                "source": "OpenHolidays API",
+                "metric": "holiday_days_loaded",
+                "value": len(holidays),
+                "details": "Dutch public holidays and school vacations across all regions",
             },
         ]
     )
@@ -520,14 +608,28 @@ def main():
                 "weather_code": Integer(),
             },
         )
+        holidays.to_sql(
+            "holiday_calendar",
+            connection,
+            if_exists="replace",
+            index=False,
+            dtype={
+                "holiday_date": Date(),
+                "holiday_name": String(),
+                "holiday_type": String(),
+                "region_codes": String(),
+                "nationwide": Boolean(),
+            },
+        )
         quality_frame.to_sql("etl_quality", connection, if_exists="replace", index=False)
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_booking_facts_date ON booking_facts (booking_date)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_ad_performance_period ON ad_performance (period_start, period_end)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS idx_holiday_calendar_date ON holiday_calendar (holiday_date)"))
 
     print(
         "ETL complete: "
         f"{len(bookings)} booking/activity facts, {len(ads)} ad rows, "
-        f"{len(weather)} weather days loaded to PostgreSQL."
+        f"{len(weather)} weather days, {len(holidays)} holiday days loaded to PostgreSQL."
     )
     print(f"Booking dates: {min_date} to {max_date}")
     print(quality_frame[["source", "metric", "value"]].to_string(index=False))

@@ -4,6 +4,7 @@ Architecture
 - data-loader reads source files from the read-only /data mount, transforms them, and loads PostgreSQL tables.
 - FastAPI reads the PostgreSQL tables; the SvelteKit server loads dashboard data from the API.
 - Historical daily weather for the Roosendaal area is retrieved from Open-Meteo during ingestion, up to the current date. Future booking dates remain visible without weather observations.
+- OpenHolidays provides Dutch public holidays and school vacations. The ETL stores all regions; the dashboard uses nationwide dates and the South school-vacation region for Roosendaal.
 
 Run the ETL and dashboard
 1. Configure POSTGRES_DB, POSTGRES_USER, and POSTGRES_PASSWORD in the local .env file. Use single quotes around a password containing `$` so Compose reads it literally. Keep the .env file private; rotate credentials if they appear in logs.
@@ -17,5 +18,7 @@ Run the ETL and dashboard
    Run this command once per account; it prompts for the username and password without echoing the password.
 6. Open http://localhost:5173 and sign in.
 
-The loader replaces its staging, curated, weather, and quality tables in one PostgreSQL transaction.
+The loader replaces its staging, curated, weather, holiday, and quality tables in one PostgreSQL transaction.
 Re-run step 3 after updating the source files to refresh the dashboard.
+
+The holiday data comes from the [OpenHolidays API](https://www.openholidaysapi.org/) (public holidays and school vacations, available from 2020 onward). The dashboard marks local holiday/vacation dates on the daily booking chart and compares average bookings on those dates with other days that have weather observations. The comparison is descriptive, not causal.

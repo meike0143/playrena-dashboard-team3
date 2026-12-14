@@ -202,6 +202,71 @@ def dashboard(
                 for row in booking_method_rows
             }
 
+            holiday_rows = connection.execute(
+                text(
+                    """
+                    SELECT holiday_date, holiday_name, holiday_type, region_codes, nationwide
+                    FROM holiday_calendar
+                    WHERE holiday_date BETWEEN :start AND :end
+                    ORDER BY holiday_date, holiday_type, holiday_name
+                    """
+                ),
+                {"start": start, "end": end},
+            ).mappings().all()
+            local_holidays = [
+                row
+                for row in holiday_rows
+                if row["nationwide"]
+                or "NL-ZU" in (row["region_codes"] or "").split(",")
+                or "NL-NB" in (row["region_codes"] or "").split(",")
+                or any(
+                    code.startswith("NL-NB-")
+                    for code in (row["region_codes"] or "").split(",")
+                )
+            ]
+            local_holiday_dates = {row["holiday_date"] for row in local_holidays}
+            holiday_bookings_by_date = {}
+            for row in local_holidays:
+                holiday_bookings_by_date.setdefault(row["holiday_date"], []).append(
+                    {"name": row["holiday_name"], "type": row["holiday_type"]}
+                )
+
+            daily_booking_rows = connection.execute(
+                text(
+                    """
+                    SELECT booking_date, SUM(booking_count) AS bookings
+                    FROM booking_facts
+                    WHERE booking_date BETWEEN :start AND :end
+                    GROUP BY booking_date
+                    """
+                ),
+                {"start": start, "end": end},
+            ).mappings().all()
+            daily_bookings = {
+                row["booking_date"]: int(row["bookings"] or 0)
+                for row in daily_booking_rows
+            }
+            observed_weather_dates = connection.execute(
+                text(
+                    """
+                    SELECT weather_date
+                    FROM weather_daily
+                    WHERE weather_date BETWEEN :start AND :end
+                    """
+                ),
+                {"start": start, "end": end},
+            ).scalars().all()
+            holiday_day_bookings = [
+                daily_bookings.get(day, 0)
+                for day in observed_weather_dates
+                if day in local_holiday_dates
+            ]
+            other_day_bookings = [
+                daily_bookings.get(day, 0)
+                for day in observed_weather_dates
+                if day not in local_holiday_dates
+            ]
+
             ads = connection.execute(
                 text(
                     """
@@ -265,6 +330,26 @@ def dashboard(
                     {"type": booking_method, "bookings": booking_method_counts.get(booking_method, 0)}
                     for booking_method in ("Booked ahead", "Walk-in", "Unknown")
                 ],
+                "holidays": [
+                    {
+                        "date": holiday_date.isoformat(),
+                        "name": holiday["name"],
+                        "type": holiday["type"],
+                    }
+                    for holiday_date, holiday_events in sorted(holiday_bookings_by_date.items())
+                    for holiday in holiday_events
+                ],
+                "holiday_comparison": {
+                    "holiday_days": len(holiday_day_bookings),
+                    "holiday_average_bookings": sum(holiday_day_bookings) / len(holiday_day_bookings)
+                    if holiday_day_bookings
+                    else None,
+                    "other_days": len(other_day_bookings),
+                    "other_average_bookings": sum(other_day_bookings) / len(other_day_bookings)
+                    if other_day_bookings
+                    else None,
+                    "note": "Descriptive comparison of days with loaded weather observations; not evidence of causation.",
+                },
                 "trend": [
                     {
                         "date": row["booking_date"].isoformat(),

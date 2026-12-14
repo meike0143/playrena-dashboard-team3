@@ -12,6 +12,17 @@ import {
 const API_URL = (env.API_INTERNAL_URL || 'http://api:8000').replace(/\/$/, '');
 const INVALID_CREDENTIALS = 'Username or password is incorrect.';
 
+function currentMonth() {
+	const parts = new Intl.DateTimeFormat('en-CA', {
+		timeZone: 'Europe/Amsterdam',
+		year: 'numeric',
+		month: '2-digit'
+	}).formatToParts(new Date());
+	const year = parts.find((part) => part.type === 'year')?.value;
+	const month = parts.find((part) => part.type === 'month')?.value;
+	return `${year}-${month}`;
+}
+
 function monthBounds(month) {
 	if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
 		error(400, 'month must be in YYYY-MM format.');
@@ -52,13 +63,12 @@ export async function load({ fetch, url, cookies, setHeaders }) {
 	}
 	const { username } = await verifyResponse.json();
 
+	const defaultMonth = currentMonth();
+	const month = url.searchParams.get('month') || defaultMonth;
+	const bounds = monthBounds(month);
 	const search = new URLSearchParams();
-	const selectedMonth = url.searchParams.get('month');
-	if (selectedMonth) {
-		const bounds = monthBounds(selectedMonth);
-		search.set('start_date', bounds.start);
-		search.set('end_date', bounds.end);
-	}
+	search.set('start_date', bounds.start);
+	search.set('end_date', bounds.end);
 
 	let dashboardResponse;
 	try {
@@ -74,9 +84,10 @@ export async function load({ fetch, url, cookies, setHeaders }) {
 	}
 
 	const dashboard = await dashboardResponse.json();
-	const firstMonth = dashboard.data_period.start.slice(0, 7);
-	const lastMonth = dashboard.data_period.end.slice(0, 7);
-	const month = selectedMonth || dashboard.period.start.slice(0, 7);
+	const dataFirstMonth = dashboard.data_period.start.slice(0, 7);
+	const dataLastMonth = dashboard.data_period.end.slice(0, 7);
+	const firstMonth = dataFirstMonth < defaultMonth ? dataFirstMonth : defaultMonth;
+	const lastMonth = dataLastMonth > defaultMonth ? dataLastMonth : defaultMonth;
 	if (month < firstMonth || month > lastMonth) {
 		error(400, `No booking data is available for ${month}.`);
 	}
