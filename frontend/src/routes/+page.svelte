@@ -32,6 +32,18 @@
 	const maximumBookings = $derived(
 		Math.max(1, ...dailyTrend.map((day) => day.bookings || 0))
 	);
+	const weatherMaximumBookings = $derived(
+		Math.max(
+			1,
+			dashboard.weather_comparison.wet_days.average_bookings || 0,
+			dashboard.weather_comparison.drier_days.average_bookings || 0
+		)
+	);
+	const occupancyByCell = $derived(
+		new Map(
+			dashboard.occupancy.cells.map((cell) => [`${cell.weekday}-${cell.hour}`, cell])
+		)
+	);
 	const hasRevenue = $derived(dashboard.summary.revenue_eur !== null);
 	const revenueLabel = $derived(
 		!hasRevenue
@@ -52,7 +64,7 @@
 
 	function number(value) {
 		if (value === null || value === undefined) return 'Not available';
-		return new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 }).format(value);
+		return new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 }).format(value);
 	}
 
 	function dayTitle(day) {
@@ -136,6 +148,54 @@
 			</article>
 		</section>
 
+		<section class="panel goal-panel">
+			<div class="panel-heading">
+				<div>
+					<p class="eyebrow">ANNUAL REVENUE GOAL</p>
+					<h2>{dashboard.annual_goal.year} target · {money(dashboard.annual_goal.target_revenue_eur)}</h2>
+				</div>
+				<strong class="goal-percentage">
+					{dashboard.annual_goal.progress_percent === null
+						? 'Not available'
+						: `${number(dashboard.annual_goal.progress_percent)}%`}
+				</strong>
+			</div>
+			<div class="goal-amounts">
+				<strong>{money(dashboard.annual_goal.revenue_eur)}</strong>
+				<span>reported booking revenue through {dashboard.annual_goal.as_of_date}</span>
+			</div>
+			{#if dashboard.annual_goal.progress_percent !== null}
+				<div
+					class="goal-track"
+					role="progressbar"
+					aria-label={`${dashboard.annual_goal.year} revenue goal progress`}
+					aria-valuemin="0"
+					aria-valuemax="100"
+					aria-valuenow={Math.min(100, dashboard.annual_goal.progress_percent)}
+					aria-valuetext={`${number(dashboard.annual_goal.progress_percent)}% of annual revenue goal`}
+				>
+					<div
+						class="goal-fill"
+						style={`width:${Math.min(100, Math.max(0, dashboard.annual_goal.progress_percent))}%`}
+					></div>
+				</div>
+			{:else}
+				<p class="empty-state">
+					{dashboard.annual_goal.facts_without_revenue
+						? 'Current-year booking records have no reported revenue amounts.'
+						: 'No current-year booking revenue is available in the loaded source.'}
+				</p>
+			{/if}
+			<p class="fine-print">
+				{#if dashboard.annual_goal.revenue_complete}
+					Revenue is complete in the loaded booking source.
+				{:else if dashboard.annual_goal.revenue_eur !== null}
+					Revenue may be partial; {number(dashboard.annual_goal.facts_without_revenue)} booking records have no reported amount.
+				{/if}
+				The goal progress is year-to-date and independent of the selected month.
+			</p>
+		</section>
+
 		<div class="two-column">
 			<section class="panel">
 				<div class="panel-heading">
@@ -150,10 +210,18 @@
 							<div class="booking-type-card">
 								<span>{item.type}</span>
 								<strong>{number(item.bookings)}</strong>
+								<small>
+									{money(item.revenue_eur)} revenue{item.revenue_eur !== null && !item.revenue_complete
+										? ' · partial'
+										: ''}
+								</small>
 							</div>
 						{/if}
 					{/each}
 				</div>
+				<p class="fine-print">
+					The reported revenue total above is unchanged and may also include bookings that could not be classified.
+				</p>
 			</section>
 
 			<section class="panel">
@@ -175,6 +243,60 @@
 				</div>
 			</section>
 		</div>
+
+		<section class="panel">
+			<div class="panel-heading">
+				<div>
+					<p class="eyebrow">CAPACITY</p>
+					<h2>Occupancy by weekday and hour</h2>
+				</div>
+				<span class="period-label">Maximum {dashboard.occupancy.capacity} players</span>
+			</div>
+			{#if dashboard.occupancy.cells.length}
+				<div class="occupancy-table">
+					<table>
+						<caption class="visually-hidden">
+							Average occupancy as a percentage of the {dashboard.occupancy.capacity}-player capacity by weekday and hour.
+						</caption>
+						<thead>
+							<tr>
+								<th scope="col">Hour</th>
+								{#each dashboard.occupancy.weekdays as weekday}
+									<th scope="col">{weekday}</th>
+								{/each}
+							</tr>
+						</thead>
+						<tbody>
+							{#each dashboard.occupancy.hours as hour}
+								<tr>
+									<th scope="row">{String(hour).padStart(2, '0')}:00</th>
+									{#each dashboard.occupancy.weekdays as weekday}
+										{@const cell = occupancyByCell.get(`${weekday}-${hour}`)}
+										<td
+											class:occupied={cell !== undefined}
+											style={cell
+												? `--occupancy-fill:${Math.min(100, Math.max(0, cell.utilization_percent))}%`
+												: ''}
+											title={cell
+												? `${weekday} ${String(hour).padStart(2, '0')}:00 · ${number(cell.utilization_percent)}% average occupancy · ${cell.days} days`
+												: `${weekday} ${String(hour).padStart(2, '0')}:00 · closed or no on-request booking`}
+										>
+											{cell ? `${number(cell.utilization_percent)}%` : '—'}
+										</td>
+									{/each}
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+				<div class="occupancy-legend">
+					<span>0%</span><i></i><span>100% of capacity</span>
+				</div>
+			{:else}
+				<p class="empty-state">No valid timed booking sessions are available for this month.</p>
+			{/if}
+			<p class="fine-print">{dashboard.occupancy.note}</p>
+		</section>
 
 		<section class="panel">
 			<div class="panel-heading">
@@ -233,7 +355,7 @@
 				</div>
 			</div>
 			<p class="fine-print">
-				Includes national public holidays and South-region school vacations for Roosendaal.
+				Includes national public holidays and school vacations across all Dutch regions.
 				{dashboard.holiday_comparison.note}
 			</p>
 		</section>
@@ -274,16 +396,28 @@
 						<h2>Weather and demand</h2>
 					</div>
 				</div>
-				<div class="weather-comparison">
-					<div>
-						<span>Wet days · ≥ 1 mm</span>
+				<div class="weather-impact-chart" aria-label="Average bookings on wet and drier days">
+					<div class="weather-impact-row">
+						<span>Wet · ≥ 1 mm</span>
+						<div class="weather-track">
+							<div
+								class="weather-fill wet"
+								style={`width:${((dashboard.weather_comparison.wet_days.average_bookings || 0) / weatherMaximumBookings) * 100}%`}
+							></div>
+						</div>
 						<strong>{number(dashboard.weather_comparison.wet_days.average_bookings)}</strong>
-						<small>average bookings · {dashboard.weather_comparison.wet_days.days} days</small>
+						<small>{dashboard.weather_comparison.wet_days.days} days</small>
 					</div>
-					<div>
-						<span>Drier days · &lt; 1 mm</span>
+					<div class="weather-impact-row">
+						<span>Drier · &lt; 1 mm</span>
+						<div class="weather-track">
+							<div
+								class="weather-fill dry"
+								style={`width:${((dashboard.weather_comparison.drier_days.average_bookings || 0) / weatherMaximumBookings) * 100}%`}
+							></div>
+						</div>
 						<strong>{number(dashboard.weather_comparison.drier_days.average_bookings)}</strong>
-						<small>average bookings · {dashboard.weather_comparison.drier_days.days} days</small>
+						<small>{dashboard.weather_comparison.drier_days.days} days</small>
 					</div>
 				</div>
 				<p class="fine-print">{dashboard.weather_comparison.note} Weather is matched by booking date to historical Roosendaal-area observations.</p>
@@ -406,7 +540,15 @@
 	.booking-type-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 9px; background: #edf8fa; }
 	.booking-type-card span { color: #667772; font-size: 11px; }
 	.booking-type-card strong { font-size: 22px; }
+	.booking-type-card small { color: #667772; font-size: 11px; }
 	.booking-type-card:nth-child(2) { background: #fff3e9; }
+	.goal-panel { padding-bottom: 16px; }
+	.goal-percentage { color: #007f95; font-size: 18px; }
+	.goal-amounts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: -4px 0 12px; }
+	.goal-amounts strong { font-size: 24px; }
+	.goal-amounts span { color: #73817e; font-size: 11px; }
+	.goal-track { height: 14px; overflow: hidden; border-radius: 999px; background: #edf2f0; }
+	.goal-fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #e84e0f, #00a6c2); }
 	.panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 	h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
 	.panel-heading .eyebrow { margin-bottom: 5px; }
@@ -434,6 +576,24 @@
 	.weather-comparison span { color: #667772; font-size: 11px; }
 	.weather-comparison strong { margin: 10px 0 3px; font-size: 25px; }
 	.weather-comparison small { color: #8a9692; font-size: 10px; }
+	.weather-impact-chart { display: grid; gap: 16px; margin: 22px 0; }
+	.weather-impact-row { display: grid; grid-template-columns: 90px minmax(40px, 1fr) 42px 54px; align-items: center; gap: 10px; }
+	.weather-impact-row > span { color: #667772; font-size: 11px; }
+	.weather-track { height: 18px; overflow: hidden; border-radius: 5px; background: #edf2f0; }
+	.weather-fill { height: 100%; border-radius: inherit; }
+	.weather-fill.wet { background: #00a6c2; }
+	.weather-fill.dry { background: #e84e0f; }
+	.weather-impact-row strong { text-align: right; }
+	.weather-impact-row small { color: #8a9692; font-size: 10px; text-align: right; }
+	.occupancy-table { overflow-x: auto; }
+	.occupancy-table table { min-width: 720px; border-collapse: separate; border-spacing: 3px; text-align: center; }
+	.occupancy-table th { padding: 8px; }
+	.occupancy-table th:first-child { text-align: left; }
+	.occupancy-table td { min-width: 65px; padding: 9px 5px; border: 0; border-radius: 5px; background: #f2f5f4; font-weight: 650; }
+	.occupancy-table td.occupied { background: linear-gradient(90deg, #00a6c255 var(--occupancy-fill), #f2f5f4 var(--occupancy-fill)); }
+	.occupancy-legend { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: #73817e; font-size: 10px; }
+	.occupancy-legend i { width: 120px; height: 9px; border-radius: 999px; background: linear-gradient(90deg, #f2f5f4, #00a6c2); }
+	.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 	.fine-print { color: #84918d; font-size: 11px; line-height: 1.6; }
 	.attribution-note { margin: -8px 0 16px; }
 	.empty-state { padding: 28px 8px; color: #8a9692; text-align: center; }
@@ -462,6 +622,7 @@
 		.kpi-grid { gap: 9px; }
 		.kpi-card { min-height: 120px; padding: 13px; }
 		.panel { padding: 15px; }
+		.weather-impact-row { grid-template-columns: 74px minmax(30px, 1fr) 36px 44px; gap: 6px; }
 		footer { flex-direction: column; }
 	}
 </style>

@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import date, timedelta
 
 from fastapi import FastAPI, Header, HTTPException, Query
@@ -21,6 +22,18 @@ app = FastAPI(
     description="Dashboard data served from the PostgreSQL ETL tables",
     version="1.0.0",
 )
+
+ANNUAL_REVENUE_GOAL_EUR = 400_000
+OCCUPANCY_CAPACITY = 27
+OCCUPANCY_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+OPERATING_HOURS = {
+    2: (13 * 60, 22 * 60),
+    3: (15 * 60, 22 * 60),
+    4: (15 * 60, 22 * 60),
+    5: (12 * 60, 23 * 60),
+    6: (12 * 60, 22 * 60),
+}
+
 
 class LoginRequest(BaseModel):
     username: str = Field(max_length=80)
@@ -63,6 +76,105 @@ def authenticated_user(authorization):
             headers={"WWW-Authenticate": "Bearer"},
         )
     return username
+
+
+def merge_time_intervals(intervals):
+    merged = []
+    for interval_start, interval_end in sorted(intervals):
+        if merged and interval_start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], interval_end))
+        else:
+            merged.append((interval_start, interval_end))
+    return merged
+
+
+def calculate_occupancy(start, end, sessions):
+    sessions_by_date = defaultdict(list)
+    for session in sessions:
+        start_time = session["start_time"]
+        end_time = session["end_time"]
+        if not start_time or not end_time:
+            continue
+        start_minute = start_time.hour * 60 + start_time.minute + start_time.second / 60
+        end_minute = end_time.hour * 60 + end_time.minute + end_time.second / 60
+        if end_minute <= start_minute:
+            end_minute += 24 * 60
+        if end_minute - start_minute > 24 * 60:
+            continue
+        participants = float(session["participants"] or 0)
+        if participants <= 0:
+            continue
+
+        cursor = start_minute
+        while cursor < end_minute:
+            day_offset = int(cursor // (24 * 60))
+            day = session["activity_date"] + timedelta(days=day_offset)
+            day_start = day_offset * 24 * 60
+            interval_start = cursor - day_start
+            interval_end = min(end_minute, day_start + 24 * 60) - day_start
+            if start <= day <= end:
+                sessions_by_date[day].append((interval_start, interval_end, participants))
+            cursor = day_start + 24 * 60
+
+    cells = defaultdict(lambda: {"player_minutes": 0.0, "open_minutes": 0.0, "dates": set()})
+    current_date = start
+    while current_date <= end:
+        weekday = current_date.weekday()
+        day_sessions = sessions_by_date.get(current_date, [])
+        if weekday in (0, 1):
+            open_intervals = merge_time_intervals(
+                [(session_start, session_end) for session_start, session_end, _ in day_sessions]
+            )
+        else:
+            schedule = OPERATING_HOURS.get(weekday)
+            open_intervals = [schedule] if schedule else []
+
+        for interval_start, interval_end in open_intervals:
+            first_hour = int(interval_start // 60)
+            last_hour = int((interval_end - 1e-9) // 60)
+            for hour in range(first_hour, last_hour + 1):
+                overlap = min(interval_end, (hour + 1) * 60) - max(interval_start, hour * 60)
+                if overlap > 0:
+                    cell = cells[(weekday, hour)]
+                    cell["open_minutes"] += overlap
+                    cell["dates"].add(current_date)
+
+            for session_start, session_end, participants in day_sessions:
+                overlap_start = max(interval_start, session_start)
+                overlap_end = min(interval_end, session_end)
+                if overlap_end <= overlap_start:
+                    continue
+                first_hour = int(overlap_start // 60)
+                last_hour = int((overlap_end - 1e-9) // 60)
+                for hour in range(first_hour, last_hour + 1):
+                    overlap = min(overlap_end, (hour + 1) * 60) - max(overlap_start, hour * 60)
+                    if overlap > 0:
+                        cells[(weekday, hour)]["player_minutes"] += participants * overlap
+        current_date += timedelta(days=1)
+
+    active_cells = [
+        {
+            "weekday": OCCUPANCY_WEEKDAYS[weekday],
+            "hour": hour,
+            "utilization_percent": cell["player_minutes"]
+            / (OCCUPANCY_CAPACITY * cell["open_minutes"])
+            * 100,
+            "days": len(cell["dates"]),
+        }
+        for (weekday, hour), cell in cells.items()
+        if cell["open_minutes"] > 0
+    ]
+    return {
+        "capacity": OCCUPANCY_CAPACITY,
+        "weekdays": list(OCCUPANCY_WEEKDAYS),
+        "hours": sorted({cell["hour"] for cell in active_cells}),
+        "cells": sorted(active_cells, key=lambda cell: (cell["hour"], OCCUPANCY_WEEKDAYS.index(cell["weekday"]))),
+        "note": (
+            "Occupancy is average players divided by 27 during open minutes; scheduled hours with no bookings "
+            "count as zero. Monday and Tuesday are on-request and include only booked intervals. Usual weekly "
+            "hours are used on public holidays because exception hours were not provided."
+        ),
+    }
 
 
 @app.post("/auth/login")
@@ -114,6 +226,9 @@ def dashboard(
             if start > end:
                 raise HTTPException(status_code=422, detail="start_date must be on or before end_date")
 
+            today = date.today()
+            year_start = date(today.year, 1, 1)
+
             summary = connection.execute(
                 text(
                     """
@@ -128,6 +243,20 @@ def dashboard(
                     """
                 ),
                 {"start": start, "end": end},
+            ).mappings().one()
+
+            annual_summary = connection.execute(
+                text(
+                    """
+                    SELECT
+                        SUM(revenue_eur) AS revenue_eur,
+                        COUNT(*) FILTER (WHERE revenue_eur IS NULL) AS facts_without_revenue,
+                        COUNT(*) AS fact_rows
+                    FROM booking_facts
+                    WHERE booking_date BETWEEN :year_start AND :today
+                    """
+                ),
+                {"year_start": year_start, "today": today},
             ).mappings().one()
 
             trend = connection.execute(
@@ -173,7 +302,12 @@ def dashboard(
             booking_type_rows = connection.execute(
                 text(
                     """
-                    SELECT booking_type, SUM(booking_count) AS bookings
+                    SELECT
+                        booking_type,
+                        SUM(booking_count) AS bookings,
+                        SUM(revenue_eur) AS revenue_eur,
+                        COUNT(*) FILTER (WHERE revenue_eur IS NULL) AS facts_without_revenue,
+                        COUNT(*) AS fact_rows
                     FROM booking_facts
                     WHERE booking_date BETWEEN :start AND :end
                     GROUP BY booking_type
@@ -181,8 +315,15 @@ def dashboard(
                 ),
                 {"start": start, "end": end},
             ).mappings().all()
-            booking_type_counts = {
-                row["booking_type"]: int(row["bookings"] or 0)
+            booking_type_metrics = {
+                row["booking_type"]: {
+                    "bookings": int(row["bookings"] or 0),
+                    "revenue_eur": float(row["revenue_eur"])
+                    if row["revenue_eur"] is not None
+                    else None,
+                    "revenue_complete": int(row["fact_rows"] or 0) > 0
+                    and int(row["facts_without_revenue"] or 0) == 0,
+                }
                 for row in booking_type_rows
             }
 
@@ -202,6 +343,18 @@ def dashboard(
                 for row in booking_method_rows
             }
 
+            occupancy_rows = connection.execute(
+                text(
+                    """
+                    SELECT activity_date, start_time, end_time, participants
+                    FROM booking_sessions
+                    WHERE activity_date BETWEEN :sessions_start AND :end
+                    """
+                ),
+                {"sessions_start": start - timedelta(days=1), "end": end},
+            ).mappings().all()
+            occupancy = calculate_occupancy(start, end, occupancy_rows)
+
             holiday_rows = connection.execute(
                 text(
                     """
@@ -217,6 +370,7 @@ def dashboard(
                 row
                 for row in holiday_rows
                 if row["nationwide"]
+                or row["holiday_type"] == "School vacation"
                 or "NL-ZU" in (row["region_codes"] or "").split(",")
                 or "NL-NB" in (row["region_codes"] or "").split(",")
                 or any(
@@ -302,6 +456,14 @@ def dashboard(
             bookings = int(summary["bookings"] or 0)
             revenue_available = revenue is not None
             revenue_complete = int(summary["facts_without_revenue"] or 0) == 0
+            annual_revenue = annual_summary["revenue_eur"]
+            annual_revenue_available = (
+                int(annual_summary["fact_rows"] or 0) > 0 and annual_revenue is not None
+            )
+            annual_revenue_complete = (
+                int(annual_summary["fact_rows"] or 0) > 0
+                and int(annual_summary["facts_without_revenue"] or 0) == 0
+            )
             observed_weather = [
                 row for row in trend if row["precipitation_mm"] is not None and row["bookings"] is not None
             ]
@@ -322,14 +484,36 @@ def dashboard(
                     "facts_without_revenue": int(summary["facts_without_revenue"] or 0),
                     "fact_rows": int(summary["fact_rows"] or 0),
                 },
+                "annual_goal": {
+                    "year": today.year,
+                    "target_revenue_eur": ANNUAL_REVENUE_GOAL_EUR,
+                    "revenue_eur": float(annual_revenue) if annual_revenue_available else None,
+                    "progress_percent": float(annual_revenue) / ANNUAL_REVENUE_GOAL_EUR * 100
+                    if annual_revenue_available
+                    else None,
+                    "revenue_complete": annual_revenue_complete,
+                    "facts_without_revenue": int(annual_summary["facts_without_revenue"] or 0),
+                    "as_of_date": today.isoformat(),
+                },
                 "booking_type_breakdown": [
-                    {"type": booking_type, "bookings": booking_type_counts.get(booking_type, 0)}
+                    {
+                        "type": booking_type,
+                        **booking_type_metrics.get(
+                            booking_type,
+                            {
+                                "bookings": 0,
+                                "revenue_eur": 0.0,
+                                "revenue_complete": True,
+                            },
+                        ),
+                    }
                     for booking_type in ("Customer", "Business", "Unknown")
                 ],
                 "booking_method_breakdown": [
                     {"type": booking_method, "bookings": booking_method_counts.get(booking_method, 0)}
                     for booking_method in ("Booked ahead", "Walk-in", "Unknown")
                 ],
+                "occupancy": occupancy,
                 "holidays": [
                     {
                         "date": holiday_date.isoformat(),
@@ -422,7 +606,7 @@ def dashboard(
                 "limitations": [
                     "Operating costs are not available; profit and cost KPIs are intentionally omitted.",
                     "Ad-platform conversions and conversion values are reported by the platforms and are not matched to bookings.",
-                    "Capacity utilization is not calculated because booking duration and simultaneous occupancy are not confirmed in the source.",
+                    "Occupancy uses the usual weekly schedule; on-request days include booked intervals only, and public-holiday exceptions are not modeled.",
                 ],
             }
     except HTTPException:
