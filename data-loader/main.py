@@ -41,6 +41,28 @@ def find_column(columns, aliases):
     return None
 
 
+def classify_booking_type(activity):
+    if pd.isna(activity):
+        return "Unknown"
+    activity = str(activity).strip()
+    if not activity or activity.casefold() == "unspecified":
+        return "Unknown"
+    if "bedrijfsuitje" in activity.casefold():
+        return "Business"
+    return "Customer"
+
+
+def classify_booking_method(created_by):
+    if pd.isna(created_by):
+        return "Unknown"
+    created_by = str(created_by).strip().casefold()
+    if created_by == "gast":
+        return "Booked ahead"
+    if created_by == "werknemer":
+        return "Walk-in"
+    return "Unknown"
+
+
 def numeric_series(series):
     values = series.astype("string").str.strip()
     values = values.str.replace(r"[€$£\s]", "", regex=True)
@@ -83,17 +105,21 @@ def load_bookings():
         source.columns,
         ["activity", "activiteit", "product", "game", "experience", "simulator"],
     )
+    created_by_column = find_column(source.columns, ["aangemaakt door", "created by"])
     revenue_column = find_column(
         source.columns,
         ["revenue", "omzet", "bedrag", "prijs", "totaalbedrag", "total price", "amount"],
     )
     people_column = find_column(
         source.columns,
-        ["participants", "people", "persons", "aantal personen", "aantal deelnemers", "guests"],
+        ["participants", "people", "persons", "aantal personen", "aantal deelnemers", "guests", "totaal"],
     )
     booking_id_column = find_column(
         source.columns,
         ["booking id", "reservation id", "reserveringsnummer", "boekingsnummer", "booking number"],
+    )
+    source["_booking_method"] = (
+        source[created_by_column].map(classify_booking_method) if created_by_column else "Unknown"
     )
 
     if activity_column:
@@ -117,6 +143,7 @@ def load_bookings():
                 "booking_date": source["_date"],
                 "activity": source[activity_column].fillna("Unspecified").astype(str).str.strip(),
                 "booking_count": unique_bookings.astype(int).values,
+                "booking_method": source["_booking_method"],
             }
         )
         if revenue_column:
@@ -128,7 +155,7 @@ def load_bookings():
         else:
             facts["participants"] = None
     else:
-        excluded = {date_column, revenue_column, people_column, booking_id_column}
+        excluded = {date_column, revenue_column, people_column, booking_id_column, "_booking_method"}
         numeric_columns = [
             column
             for column in source.columns
@@ -138,11 +165,11 @@ def load_bookings():
         ]
         if numeric_columns and not revenue_column and not people_column:
             wide = source[["_date"] + numeric_columns].melt(
-                id_vars="_date", var_name="activity", value_name="booking_count"
+                id_vars=["_date", "_booking_method"], var_name="activity", value_name="booking_count"
             )
             wide["booking_count"] = numeric_series(wide["booking_count"]).fillna(0)
             wide = wide[wide["booking_count"] > 0]
-            facts = wide.rename(columns={"_date": "booking_date"})
+            facts = wide.rename(columns={"_date": "booking_date", "_booking_method": "booking_method"})
             facts["revenue_eur"] = None
             facts["participants"] = None
         else:
@@ -157,16 +184,24 @@ def load_bookings():
                     "participants": numeric_series(source[people_column]).values
                     if people_column
                     else None,
+                    "booking_method": source["_booking_method"],
                 }
             )
 
     facts["activity"] = facts["activity"].replace("", "Unspecified")
+    if activity_column:
+        facts["booking_type"] = facts["activity"].map(classify_booking_type)
+    else:
+        facts["booking_type"] = "Unknown"
     facts["booking_count"] = pd.to_numeric(facts["booking_count"], errors="coerce").fillna(0)
     facts["participants"] = pd.to_numeric(facts["participants"], errors="coerce")
     facts["revenue_eur"] = pd.to_numeric(facts["revenue_eur"], errors="coerce")
     facts = facts[facts["booking_count"] > 0].copy()
     facts = (
-        facts.groupby(["booking_date", "activity"], as_index=False)
+        facts.groupby(
+            ["booking_date", "activity", "booking_type", "booking_method"],
+            as_index=False,
+        )
         .agg(
             booking_count=("booking_count", "sum"),
             participants=("participants", lambda values: values.sum(min_count=1)),

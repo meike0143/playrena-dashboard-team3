@@ -105,8 +105,12 @@ def dashboard(
             if data_min is None or data_max is None:
                 raise HTTPException(status_code=503, detail="No booking data is loaded. Run the ingestion profile.")
 
-            end = end_date or data_max
-            start = start_date or max(data_min, end - timedelta(days=29))
+            if start_date is None and end_date is None:
+                start = max(data_min, data_max.replace(day=1))
+                end = data_max
+            else:
+                end = end_date or data_max
+                start = start_date or max(data_min, end - timedelta(days=29))
             if start > end:
                 raise HTTPException(status_code=422, detail="start_date must be on or before end_date")
 
@@ -155,15 +159,48 @@ def dashboard(
             activity_mix = connection.execute(
                 text(
                     """
-                    SELECT activity, SUM(booking_count) AS bookings, SUM(revenue_eur) AS revenue_eur
+                    SELECT activity, SUM(booking_count) AS bookings,
+                           SUM(participants) AS participants, SUM(revenue_eur) AS revenue_eur
                     FROM booking_facts
                     WHERE booking_date BETWEEN :start AND :end
                     GROUP BY activity
-                    ORDER BY bookings DESC, activity
+                    ORDER BY revenue_eur DESC NULLS LAST, activity
                     """
                 ),
                 {"start": start, "end": end},
             ).mappings().all()
+
+            booking_type_rows = connection.execute(
+                text(
+                    """
+                    SELECT booking_type, SUM(booking_count) AS bookings
+                    FROM booking_facts
+                    WHERE booking_date BETWEEN :start AND :end
+                    GROUP BY booking_type
+                    """
+                ),
+                {"start": start, "end": end},
+            ).mappings().all()
+            booking_type_counts = {
+                row["booking_type"]: int(row["bookings"] or 0)
+                for row in booking_type_rows
+            }
+
+            booking_method_rows = connection.execute(
+                text(
+                    """
+                    SELECT booking_method, SUM(booking_count) AS bookings
+                    FROM booking_facts
+                    WHERE booking_date BETWEEN :start AND :end
+                    GROUP BY booking_method
+                    """
+                ),
+                {"start": start, "end": end},
+            ).mappings().all()
+            booking_method_counts = {
+                row["booking_method"]: int(row["bookings"] or 0)
+                for row in booking_method_rows
+            }
 
             ads = connection.execute(
                 text(
@@ -220,6 +257,14 @@ def dashboard(
                     "facts_without_revenue": int(summary["facts_without_revenue"] or 0),
                     "fact_rows": int(summary["fact_rows"] or 0),
                 },
+                "booking_type_breakdown": [
+                    {"type": booking_type, "bookings": booking_type_counts.get(booking_type, 0)}
+                    for booking_type in ("Customer", "Business", "Unknown")
+                ],
+                "booking_method_breakdown": [
+                    {"type": booking_method, "bookings": booking_method_counts.get(booking_method, 0)}
+                    for booking_method in ("Booked ahead", "Walk-in", "Unknown")
+                ],
                 "trend": [
                     {
                         "date": row["booking_date"].isoformat(),
@@ -255,6 +300,7 @@ def dashboard(
                     {
                         "activity": row["activity"],
                         "bookings": int(row["bookings"] or 0),
+                        "participants": int(row["participants"]) if row["participants"] is not None else None,
                         "revenue_eur": float(row["revenue_eur"]) if row["revenue_eur"] is not None else None,
                     }
                     for row in activity_mix

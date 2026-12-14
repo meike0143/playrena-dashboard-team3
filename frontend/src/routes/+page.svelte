@@ -8,18 +8,17 @@
 			: null
 	);
 	const adSpendComplete = $derived(dashboard.advertising.every((row) => row.spend_complete));
-	const monthlyTrend = $derived.by(() => {
-		const totals = new Map();
-		for (const day of dashboard.trend) {
-			const month = day.date.slice(0, 7);
-			totals.set(month, (totals.get(month) || 0) + day.bookings);
-		}
-		return Array.from(totals, ([month, bookings]) => ({ month, bookings })).sort((a, b) =>
-			a.month.localeCompare(b.month)
-		);
+	const dailyTrend = $derived.by(() => {
+		const bookingsByDate = new Map(dashboard.trend.map((day) => [day.date, day.bookings]));
+		const [year, month] = data.selectedMonth.split('-').map(Number);
+		const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+		return Array.from({ length: daysInMonth }, (_, index) => {
+			const date = `${data.selectedMonth}-${String(index + 1).padStart(2, '0')}`;
+			return { date, bookings: bookingsByDate.get(date) || 0 };
+		});
 	});
 	const maximumBookings = $derived(
-		Math.max(1, ...monthlyTrend.map((row) => row.bookings || 0))
+		Math.max(1, ...dailyTrend.map((day) => day.bookings || 0))
 	);
 	const hasRevenue = $derived(dashboard.summary.revenue_eur !== null);
 	const revenueLabel = $derived(
@@ -44,12 +43,6 @@
 		return new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 }).format(value);
 	}
 
-	function shortDate(value) {
-		return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' }).format(
-			new Date(`${value}T00:00:00`)
-		);
-	}
-
 	function monthLabel(value) {
 		return new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric' }).format(
 			new Date(`${value}-01T00:00:00`)
@@ -61,7 +54,7 @@
 	<title>PlayRena · Management dashboard</title>
 	<meta
 		name="description"
-		content="PlayRena management dashboard from the PostgreSQL ETL pipeline."
+		content="PlayRena management dashboard."
 	/>
 </svelte:head>
 
@@ -87,36 +80,32 @@
 		{/if}
 		<section class="heading">
 			<div>
-				<p class="eyebrow">BUSINESS INTELLIGENCE</p>
 				<h1>Business overview</h1>
 				<p class="subtitle">
-					Booking, marketing and local weather data for
-					{shortDate(dashboard.period.start)} – {shortDate(dashboard.period.end)}.
+					Overview for {monthLabel(data.selectedMonth)}.
 				</p>
 			</div>
 			<form class="date-filter" method="GET" aria-label="Filter dashboard period">
 				<label>
-					<span>From</span>
-					<input type="date" name="start_date" value={data.startDate} max={data.endDate || undefined} />
+					<span>Month</span>
+					<input
+						type="month"
+						name="month"
+						value={data.selectedMonth}
+						min={data.firstMonth}
+						max={data.lastMonth}
+						required
+					/>
 				</label>
-				<label>
-					<span>To</span>
-					<input type="date" name="end_date" value={data.endDate} min={data.startDate || undefined} />
-				</label>
-				<button type="submit">Apply</button>
+				<button type="submit">Apply month</button>
 			</form>
 		</section>
-
-		<div class="notice" role="note">
-			<strong>Costs and profit are not shown.</strong>
-			<span>No operating-cost data is in the supplied files, so financial results are not estimated.</span>
-		</div>
 
 		<section class="kpi-grid" aria-label="Key performance indicators">
 			<article class="kpi-card">
 				<span class="kpi-label">Bookings</span>
 				<strong class="kpi-value">{number(dashboard.summary.bookings)}</strong>
-				<span class="kpi-note">Source booking records in selected period</span>
+				<span class="kpi-note">The Booking records in this month</span>
 			</article>
 			<article class="kpi-card">
 				<span class="kpi-label">Reported revenue</span>
@@ -124,46 +113,82 @@
 				<span class="kpi-note">{revenueLabel}</span>
 			</article>
 			<article class="kpi-card">
-				<span class="kpi-label">Revenue per booking</span>
-				<strong class="kpi-value">{money(dashboard.summary.average_revenue_per_booking_eur)}</strong>
-				<span class="kpi-note">Based on reported booking amounts only</span>
-			</article>
-			<article class="kpi-card">
-				<span class="kpi-label">Ad spend</span>
+				<span class="kpi-label">Money spent on Ads</span>
 				<strong class="kpi-value">{money(totalAdSpend)}</strong>
-				<span class="kpi-note">
-					{#if !adSpendComplete}Partial source amounts · {/if}
-					Full reports overlapping this period; monthly reports are not prorated
-				</span>
 			</article>
 		</section>
+
+		<div class="two-column">
+			<section class="panel">
+				<div class="panel-heading">
+					<div>
+						<p class="eyebrow">BOOKING TYPE</p>
+						<h2>Customer and business bookings</h2>
+					</div>
+				</div>
+				<div class="booking-type-grid">
+					{#each dashboard.booking_type_breakdown as item}
+						{#if item.type !== 'Unknown'}
+							<div class="booking-type-card">
+								<span>{item.type}</span>
+								<strong>{number(item.bookings)}</strong>
+							</div>
+						{/if}
+					{/each}
+				</div>
+				<p class="fine-print">
+					Activities containing “bedrijfsuitje” are classified as business; other named activities as customer.
+					Missing or unspecified activities are not included in these counts.
+				</p>
+			</section>
+
+			<section class="panel">
+				<div class="panel-heading">
+					<div>
+						<p class="eyebrow">BOOKING METHOD</p>
+						<h2>Booked ahead and walk-ins</h2>
+					</div>
+				</div>
+				<div class="booking-method-grid">
+					{#each dashboard.booking_method_breakdown as item}
+						<div class="booking-type-card">
+							<span>{item.type}</span>
+							<strong>{number(item.bookings)}</strong>
+						</div>
+					{/each}
+				</div>
+				<p class="fine-print">
+					Based on “Aangemaakt door”: Gast is booked ahead; Werknemer is a walk-in.
+				</p>
+			</section>
+		</div>
 
 		<section class="panel">
 			<div class="panel-heading">
 				<div>
 					<p class="eyebrow">DEMAND</p>
-					<h2>Bookings by month</h2>
+					<h2>Bookings by day</h2>
 				</div>
-				<span class="period-label">{dashboard.period.start} — {dashboard.period.end}</span>
+				<span class="period-label">{monthLabel(data.selectedMonth)}</span>
 			</div>
-			{#if monthlyTrend.length}
-				<div class="chart" role="img" aria-label="Monthly bookings from the booking source data">
+			{#if dailyTrend.length}
+				<div class="chart" role="img" aria-label="Daily bookings from the booking source data">
 					<div class="chart-y">
 						<span>{maximumBookings}</span>
 						<span>{Math.round(maximumBookings / 2)}</span>
 						<span>0</span>
 					</div>
 					<div class="bar-chart">
-						{#each monthlyTrend as month}
-							<div class="bar-column" title={`${monthLabel(month.month)}: ${month.bookings} bookings`}>
-								<div class="bar" style={`height:${Math.max(3, (month.bookings / maximumBookings) * 100)}%`}></div>
-								<span>{monthLabel(month.month)}</span>
+						{#each dailyTrend as day}
+							<div class="bar-column" title={`${day.date}: ${day.bookings} bookings`}>
+								<div class="bar" style={`height:${Math.max(3, (day.bookings / maximumBookings) * 100)}%`}></div>
+								<span>{Number(day.date.slice(8))}</span>
 							</div>
 						{/each}
 					</div>
 				</div>
 			{:else}
-				<p class="empty-state">No bookings are recorded in this period.</p>
+				<p class="empty-state">No booking dates are available in this month.</p>
 			{/if}
 		</section>
 
@@ -178,12 +203,13 @@
 				{#if dashboard.activity_mix.length}
 					<div class="table-wrap">
 						<table>
-							<thead><tr><th>Activity</th><th>Bookings</th><th>Reported revenue</th></tr></thead>
+							<thead><tr><th>Activity</th><th>Bookings</th><th>People</th><th>Reported revenue</th></tr></thead>
 							<tbody>
 								{#each dashboard.activity_mix as item}
 									<tr>
 										<td>{item.activity}</td>
 										<td>{number(item.bookings)}</td>
+										<td>{number(item.participants)}</td>
 										<td>{money(item.revenue_eur)}</td>
 									</tr>
 								{/each}
@@ -235,7 +261,7 @@
 						<thead>
 							<tr>
 								<th>Platform</th><th>Spend</th><th>Impressions</th><th>Clicks</th>
-								<th>Leads</th><th>Reported conversions</th>
+								<th>Reported conversions</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -245,7 +271,6 @@
 									<td>{money(item.spend_eur)}</td>
 									<td>{number(item.impressions)}</td>
 									<td>{number(item.clicks)}</td>
-									<td>{number(item.leads)}</td>
 									<td>{number(item.reported_conversions)}</td>
 								</tr>
 							{/each}
@@ -256,11 +281,6 @@
 				<p class="empty-state">No ad report periods overlap the selected dates.</p>
 			{/if}
 		</section>
-
-		<footer>
-			<span>Data loaded through the Docker ETL pipeline into PostgreSQL.</span>
-			<span>2027 revenue goal: €400,000 · no goal progress shown without 2027 actuals.</span>
-		</footer>
 	</div>
 </main>
 {:else}
@@ -270,7 +290,7 @@
 			<span class="brand-mark">P</span>
 			<span>playrena<span class="brand-dot">.</span></span>
 		</a>
-		<p class="eyebrow">MANAGEMENT DASHBOARD</p>
+		<p class="eyebrow">PlayRena Management Dashboard</p>
 		<h1>Sign in</h1>
 		<p class="subtitle">Use your PlayRena dashboard account to continue.</p>
 		<form method="POST" action="?/login" class="login-form">
@@ -328,13 +348,18 @@
 	input { padding: 9px; border: 1px solid #dfe7e4; border-radius: 8px; background: #fff; color: #243531; }
 	button { height: 37px; padding: 0 14px; border: 0; border-radius: 8px; background: #136f57; color: white; font-weight: 700; cursor: pointer; }
 	.notice { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; padding: 13px 15px; border: 1px solid #efdfb9; border-radius: 10px; background: #fff9e9; color: #775a1b; }
-	.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+	.kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
 	.kpi-card, .panel { border: 1px solid #e8edeb; border-radius: 13px; background: #fff; box-shadow: 0 3px 14px #18382c08; }
 	.kpi-card { display: flex; min-height: 133px; flex-direction: column; padding: 17px; }
 	.kpi-label { color: #667772; font-size: 12px; font-weight: 650; }
 	.kpi-value { margin-top: 15px; font-size: clamp(21px, 2.5vw, 29px); letter-spacing: -.04em; }
 	.kpi-note { margin-top: 6px; color: #899590; font-size: 11px; }
 	.panel { margin-bottom: 16px; padding: 20px; }
+	.booking-type-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+	.booking-method-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+	.booking-type-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 9px; background: #f5f8f7; }
+	.booking-type-card span { color: #667772; font-size: 11px; }
+	.booking-type-card strong { font-size: 22px; }
 	.panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 	h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
 	.panel-heading .eyebrow { margin-bottom: 5px; }
@@ -342,7 +367,7 @@
 	.chart { display: flex; height: 230px; gap: 12px; }
 	.chart-y { display: flex; width: 26px; flex-direction: column; justify-content: space-between; padding: 4px 0 27px; color: #91a09a; font-size: 10px; text-align: right; }
 	.bar-chart { display: flex; flex: 1; align-items: end; gap: 3px; overflow-x: auto; padding: 0 0 24px; border-bottom: 1px solid #e8edeb; background: repeating-linear-gradient(to bottom, transparent 0, transparent 75px, #eef2f0 76px); }
-	.bar-column { display: flex; min-width: 62px; height: 100%; flex: 1; flex-direction: column; align-items: center; justify-content: end; gap: 6px; }
+	.bar-column { display: flex; min-width: 22px; height: 100%; flex: 1; flex-direction: column; align-items: center; justify-content: end; gap: 6px; }
 	.bar { width: min(20px, 70%); min-height: 3px; border-radius: 5px 5px 0 0; background: #1a9a70; }
 	.bar-column span { height: 14px; color: #87938f; font-size: 9px; white-space: nowrap; }
 	.two-column { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
