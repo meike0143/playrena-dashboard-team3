@@ -469,6 +469,14 @@ def dashboard(
             ]
             wet_days = [row for row in observed_weather if float(row["precipitation_mm"]) >= 1]
             dry_days = [row for row in observed_weather if float(row["precipitation_mm"]) < 1]
+            temperature_days = [
+                row for row in observed_weather if row["mean_temperature_c"] is not None
+            ]
+            wettest_day = max(
+                observed_weather,
+                key=lambda row: float(row["precipitation_mm"]),
+                default=None,
+            )
 
             return {
                 "period": {"start": start.isoformat(), "end": end.isoformat()},
@@ -564,6 +572,26 @@ def dashboard(
                         else None,
                     },
                     "note": "Descriptive comparison only; weather does not establish cause.",
+                },
+                "weather_summary": {
+                    "observed_days": len(observed_weather),
+                    "average_temperature_c": sum(
+                        float(row["mean_temperature_c"]) for row in temperature_days
+                    )
+                    / len(temperature_days)
+                    if temperature_days
+                    else None,
+                    "total_precipitation_mm": sum(
+                        float(row["precipitation_mm"]) for row in observed_weather
+                    )
+                    if observed_weather
+                    else None,
+                    "wettest_day": {
+                        "date": wettest_day["booking_date"].isoformat(),
+                        "precipitation_mm": float(wettest_day["precipitation_mm"]),
+                    }
+                    if wettest_day
+                    else None,
                 },
                 "activity_mix": [
                     {

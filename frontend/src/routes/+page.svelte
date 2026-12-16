@@ -67,6 +67,11 @@
 		return new Intl.NumberFormat('en-GB', { maximumFractionDigits: 0 }).format(value);
 	}
 
+	function decimal(value) {
+		if (value === null || value === undefined) return 'Not available';
+		return new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 }).format(value);
+	}
+
 	function dayTitle(day) {
 		const holidayNames = day.holidays.join(', ');
 		return `${day.date}: ${day.bookings} bookings${holidayNames ? ` · ${holidayNames}` : ''}`;
@@ -231,7 +236,7 @@
 						<h2>Booked ahead and walk-ins</h2>
 					</div>
 				</div>
-				<div class="booking-method-grid">
+				<div class="booking-type-grid">
 					{#each dashboard.booking_method_breakdown as item}
 						{#if item.type !== 'Unknown'}
 							<div class="booking-type-card">
@@ -396,6 +401,28 @@
 						<h2>Weather and demand</h2>
 					</div>
 				</div>
+				<div class="weather-summary">
+					<div class="weather-stat">
+						<span>Average temperature</span>
+						<strong>
+							{dashboard.weather_summary.average_temperature_c === null
+								? 'Not available'
+								: `${decimal(dashboard.weather_summary.average_temperature_c)}°C`}
+						</strong>
+					</div>
+					<div class="weather-stat">
+						<span>Total rainfall</span>
+						<strong>
+							{dashboard.weather_summary.total_precipitation_mm === null
+								? 'Not available'
+								: `${decimal(dashboard.weather_summary.total_precipitation_mm)} mm`}
+						</strong>
+					</div>
+					<div class="weather-stat">
+						<span>Observed days</span>
+						<strong>{number(dashboard.weather_summary.observed_days)}</strong>
+					</div>
+				</div>
 				<div class="weather-impact-chart" aria-label="Average bookings on wet and drier days">
 					<div class="weather-impact-row">
 						<span>Wet · ≥ 1 mm</span>
@@ -420,6 +447,12 @@
 						<small>{dashboard.weather_comparison.drier_days.days} days</small>
 					</div>
 				</div>
+				{#if dashboard.weather_summary.wettest_day}
+					<p class="weather-wettest">
+						Wettest day: <strong>{dashboard.weather_summary.wettest_day.date}</strong>
+						with <strong>{decimal(dashboard.weather_summary.wettest_day.precipitation_mm)} mm</strong> of rain.
+					</p>
+				{/if}
 				<p class="fine-print">{dashboard.weather_comparison.note} Weather is matched by booking date to historical Roosendaal-area observations.</p>
 			</section>
 		</div>
@@ -536,7 +569,6 @@
 	.kpi-note { margin-top: 6px; color: #899590; font-size: 11px; }
 	.panel { margin-bottom: 16px; padding: 20px; }
 	.booking-type-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-	.booking-method-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 	.booking-type-card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 9px; background: #edf8fa; }
 	.booking-type-card span { color: #667772; font-size: 11px; }
 	.booking-type-card strong { font-size: 22px; }
@@ -585,6 +617,11 @@
 	.weather-fill.dry { background: #e84e0f; }
 	.weather-impact-row strong { text-align: right; }
 	.weather-impact-row small { color: #8a9692; font-size: 10px; text-align: right; }
+	.weather-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 20px; }
+	.weather-stat { display: flex; min-width: 0; flex-direction: column; gap: 8px; padding: 11px; border-radius: 8px; background: #edf8fa; }
+	.weather-stat span { color: #667772; font-size: 10px; }
+	.weather-stat strong { font-size: 16px; }
+	.weather-wettest { margin: 0 0 12px; color: #667772; font-size: 11px; }
 	.occupancy-table { overflow-x: auto; }
 	.occupancy-table table { min-width: 720px; border-collapse: separate; border-spacing: 3px; text-align: center; }
 	.occupancy-table th { padding: 8px; }
