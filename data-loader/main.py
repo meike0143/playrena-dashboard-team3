@@ -1,15 +1,16 @@
+import calendar
 import json
 import os
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
 import pandas as pd
-from sqlalchemy import Date, Float, Integer, URL, create_engine, text
+from sqlalchemy import Boolean, Date, Float, Integer, String, Time, URL, create_engine, text
 
 
 DATA_DIR = Path("/data")
@@ -18,6 +19,7 @@ GOOGLE_ADS_FILE = DATA_DIR / "Campaign_Performance_Playrena_20261120.csv"
 META_ADS_FILE = DATA_DIR / "Naamloos-rapport-Okt-25-2023-tot-Nov-25-2026.csv"
 BOOKING_SHEET = "Alle reserveringen"
 WEATHER_URL = "https://archive-api.open-meteo.com/v1/archive"
+HOLIDAYS_API_URL = "https://openholidaysapi.org"
 
 
 def normalize_name(value):
@@ -41,12 +43,51 @@ def find_column(columns, aliases):
     return None
 
 
+def classify_booking_type(activity):
+    if pd.isna(activity):
+        return "Unknown"
+    activity = str(activity).strip()
+    if not activity or activity.casefold() == "unspecified":
+        return "Unknown"
+    if "bedrijfsuitje" in activity.casefold():
+        return "Business"
+    return "Customer"
+
+
+def classify_booking_method(created_by):
+    if pd.isna(created_by):
+        return "Unknown"
+    created_by = str(created_by).strip().casefold()
+    if created_by == "gast":
+        return "Booked ahead"
+    if created_by == "werknemer":
+        return "Walk-in"
+    return "Unknown"
+
+
 def numeric_series(series):
     values = series.astype("string").str.strip()
     values = values.str.replace(r"[€$£\s]", "", regex=True)
     values = values.str.replace(r"\.(?=\d{3}(?:\D|$))", "", regex=True)
     values = values.str.replace(",", ".", regex=False)
     return pd.to_numeric(values, errors="coerce")
+
+
+def parse_time_series(series):
+    def parse(value):
+        if pd.isna(value):
+            return None
+        if isinstance(value, time):
+            return value
+        if isinstance(value, datetime):
+            return value.time()
+        if isinstance(value, (int, float)):
+            seconds = round((float(value) % 1) * 24 * 60 * 60)
+            return (datetime.min + timedelta(seconds=seconds)).time()
+        parsed = pd.to_datetime(str(value), errors="coerce")
+        return parsed.time() if pd.notna(parsed) else None
+
+    return series.map(parse)
 
 
 def load_bookings():
@@ -68,7 +109,16 @@ def load_bookings():
 
     date_column = find_column(
         source.columns,
-        ["date", "datum", "reserveringsdatum", "booking date", "reservation date", "startdatum"],
+        [
+            "Activiteitsdatum",
+            "activity date",
+            "date",
+            "datum",
+            "reserveringsdatum",
+            "booking date",
+            "reservation date",
+            "startdatum",
+        ],
     )
     if date_column is None:
         raise ValueError(
@@ -83,17 +133,76 @@ def load_bookings():
         source.columns,
         ["activity", "activiteit", "product", "game", "experience", "simulator"],
     )
+    created_by_column = find_column(source.columns, ["aangemaakt door", "created by"])
     revenue_column = find_column(
         source.columns,
         ["revenue", "omzet", "bedrag", "prijs", "totaalbedrag", "total price", "amount"],
     )
     people_column = find_column(
         source.columns,
-        ["participants", "people", "persons", "aantal personen", "aantal deelnemers", "guests"],
+        ["participants", "people", "persons", "aantal personen", "aantal deelnemers", "guests", "totaal"],
     )
+    start_time_column = find_column(source.columns, ["Starttijd", "start time"])
+    end_time_column = find_column(source.columns, ["Eindtijd", "end time"])
     booking_id_column = find_column(
         source.columns,
         ["booking id", "reservation id", "reserveringsnummer", "boekingsnummer", "booking number"],
+    )
+    if not start_time_column or not end_time_column or not people_column:
+        missing_columns = [
+            name
+            for name, column in (
+                ("Starttijd", start_time_column),
+                ("Eindtijd", end_time_column),
+                ("Totaal", people_column),
+            )
+            if not column
+        ]
+        raise ValueError(
+            "Occupancy data requires source columns "
+            f"{missing_columns}. Available columns: {list(source.columns)}"
+        )
+
+    start_times = parse_time_series(source[start_time_column])
+    end_times = parse_time_series(source[end_time_column])
+    session_participants = numeric_series(source[people_column])
+    sessions = pd.DataFrame(
+        {
+            "activity_date": source["_date"],
+            "start_time": start_times,
+            "end_time": end_times,
+            "participants": session_participants,
+        },
+        index=source.index,
+    )
+    if booking_id_column:
+        session_booking_keys = source[booking_id_column].astype("string")
+        session_booking_keys = session_booking_keys.where(
+            session_booking_keys.notna(),
+            "source-row-" + source.index.astype(str),
+        )
+        session_keys = pd.DataFrame(
+            {
+                "date": source["_date"],
+                "booking_id": session_booking_keys,
+                "start_time": start_times,
+                "end_time": end_times,
+            },
+            index=source.index,
+        )
+        sessions = sessions.loc[~session_keys.duplicated()].copy()
+    valid_sessions = (
+        sessions["start_time"].notna()
+        & sessions["end_time"].notna()
+        & sessions["participants"].notna()
+        & (sessions["participants"] > 0)
+        & (sessions["start_time"] != sessions["end_time"])
+    )
+    invalid_session_rows = int((~valid_sessions).sum())
+    sessions = sessions.loc[valid_sessions].reset_index(drop=True)
+
+    source["_booking_method"] = (
+        source[created_by_column].map(classify_booking_method) if created_by_column else "Unknown"
     )
 
     if activity_column:
@@ -117,6 +226,7 @@ def load_bookings():
                 "booking_date": source["_date"],
                 "activity": source[activity_column].fillna("Unspecified").astype(str).str.strip(),
                 "booking_count": unique_bookings.astype(int).values,
+                "booking_method": source["_booking_method"],
             }
         )
         if revenue_column:
@@ -128,7 +238,7 @@ def load_bookings():
         else:
             facts["participants"] = None
     else:
-        excluded = {date_column, revenue_column, people_column, booking_id_column}
+        excluded = {date_column, revenue_column, people_column, booking_id_column, "_booking_method"}
         numeric_columns = [
             column
             for column in source.columns
@@ -138,11 +248,11 @@ def load_bookings():
         ]
         if numeric_columns and not revenue_column and not people_column:
             wide = source[["_date"] + numeric_columns].melt(
-                id_vars="_date", var_name="activity", value_name="booking_count"
+                id_vars=["_date", "_booking_method"], var_name="activity", value_name="booking_count"
             )
             wide["booking_count"] = numeric_series(wide["booking_count"]).fillna(0)
             wide = wide[wide["booking_count"] > 0]
-            facts = wide.rename(columns={"_date": "booking_date"})
+            facts = wide.rename(columns={"_date": "booking_date", "_booking_method": "booking_method"})
             facts["revenue_eur"] = None
             facts["participants"] = None
         else:
@@ -157,16 +267,24 @@ def load_bookings():
                     "participants": numeric_series(source[people_column]).values
                     if people_column
                     else None,
+                    "booking_method": source["_booking_method"],
                 }
             )
 
     facts["activity"] = facts["activity"].replace("", "Unspecified")
+    if activity_column:
+        facts["booking_type"] = facts["activity"].map(classify_booking_type)
+    else:
+        facts["booking_type"] = "Unknown"
     facts["booking_count"] = pd.to_numeric(facts["booking_count"], errors="coerce").fillna(0)
     facts["participants"] = pd.to_numeric(facts["participants"], errors="coerce")
     facts["revenue_eur"] = pd.to_numeric(facts["revenue_eur"], errors="coerce")
     facts = facts[facts["booking_count"] > 0].copy()
     facts = (
-        facts.groupby(["booking_date", "activity"], as_index=False)
+        facts.groupby(
+            ["booking_date", "activity", "booking_type", "booking_method"],
+            as_index=False,
+        )
         .agg(
             booking_count=("booking_count", "sum"),
             participants=("participants", lambda values: values.sum(min_count=1)),
@@ -198,6 +316,18 @@ def load_bookings():
         },
         {
             "source": BOOKING_FILE.name,
+            "metric": "occupancy_sessions_loaded",
+            "value": len(sessions),
+            "details": "Unique activity date/time intervals with a valid participant count",
+        },
+        {
+            "source": BOOKING_FILE.name,
+            "metric": "invalid_occupancy_sessions_removed",
+            "value": invalid_session_rows,
+            "details": "Rows missing valid times or a positive participant count",
+        },
+        {
+            "source": BOOKING_FILE.name,
             "metric": "rows_without_revenue",
             "value": int(facts["revenue_eur"].isna().sum()),
             "details": "Revenue is not estimated where no source amount is present",
@@ -222,7 +352,7 @@ def load_bookings():
         },
     ]
     quality.extend(profile_source(raw_source, BOOKING_FILE.name))
-    return facts, quality, raw_source
+    return facts, sessions, quality, raw_source
 
 
 def profile_source(frame, source_name):
@@ -414,8 +544,84 @@ def load_weather(start_date, end_date):
     )
 
 
+def holiday_date_ranges(start_date, end_date):
+    current = max(start_date, date(2020, 1, 1))
+    while current <= end_date:
+        range_end = min(end_date, date(current.year + 2, 12, 31))
+        yield current, range_end
+        current = range_end + timedelta(days=1)
+
+
+def load_holidays(start_date, end_date):
+    records = set()
+    endpoints = {
+        "PublicHolidays": "Public holiday",
+        "SchoolHolidays": "School vacation",
+    }
+
+    for range_start, range_end in holiday_date_ranges(start_date, end_date):
+        for endpoint, holiday_type in endpoints.items():
+            params = urlencode(
+                {
+                    "countryIsoCode": "NL",
+                    "languageIsoCode": "NL",
+                    "validFrom": range_start.isoformat(),
+                    "validTo": range_end.isoformat(),
+                }
+            )
+            request_url = f"{HOLIDAYS_API_URL}/{endpoint}?{params}"
+            try:
+                with urlopen(request_url, timeout=60) as response:
+                    events = json.loads(response.read().decode("utf-8"))
+            except HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")
+                raise RuntimeError(
+                    f"OpenHolidays API rejected {range_start} through {range_end} "
+                    f"(HTTP {exc.code}): {body}"
+                ) from exc
+
+            if not isinstance(events, list):
+                raise ValueError(f"OpenHolidays API returned an invalid response for {endpoint}")
+
+            for event in events:
+                name = next(
+                    (item["text"] for item in event.get("name", []) if item.get("language") == "NL"),
+                    None,
+                )
+                if not name:
+                    raise ValueError(f"OpenHolidays event {event.get('id', '<unknown>')} has no Dutch name")
+                event_start = max(date.fromisoformat(event["startDate"]), range_start)
+                event_end = min(date.fromisoformat(event["endDate"]), range_end)
+                region_codes = sorted(
+                    {
+                        item["code"]
+                        for item in event.get("groups", []) + event.get("subdivisions", [])
+                        if item.get("code")
+                    }
+                )
+                region_scope = ",".join(region_codes)
+                nationwide = bool(event.get("nationwide", False))
+                current_date = event_start
+                while current_date <= event_end:
+                    records.add(
+                        (
+                            current_date,
+                            name,
+                            holiday_type,
+                            region_scope,
+                            nationwide,
+                        )
+                    )
+                    current_date += timedelta(days=1)
+
+    return pd.DataFrame(
+        sorted(records),
+        columns=["holiday_date", "holiday_name", "holiday_type", "region_codes", "nationwide"],
+    )
+
+
 def main():
-    bookings, quality, raw_bookings = load_bookings()
+    bookings, sessions, quality, raw_bookings = load_bookings()
     if bookings.empty:
         raise ValueError(f"No valid booking rows found in '{BOOKING_SHEET}'")
 
@@ -431,6 +637,10 @@ def main():
     max_date = max(bookings["booking_date"])
     weather_end = min(max_date, datetime.now(timezone.utc).date())
     weather = load_weather(min_date, weather_end)
+    today = datetime.now(timezone.utc).date()
+    current_month_end = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+    holiday_end = max(max_date, current_month_end)
+    holidays = load_holidays(min_date, holiday_end)
 
     quality.extend(
         [
@@ -452,6 +662,12 @@ def main():
                 "value": len(weather),
                 "details": f"Roosendaal area daily observations from {min_date} through {weather_end}",
             },
+            {
+                "source": "OpenHolidays API",
+                "metric": "holiday_days_loaded",
+                "value": len(holidays),
+                "details": "Dutch public holidays and school vacations across all regions",
+            },
         ]
     )
 
@@ -472,6 +688,18 @@ def main():
         raw_google_ads.to_sql("google_ads_raw", connection, if_exists="replace", index=False)
         raw_meta_ads.to_sql("meta_ads_raw", connection, if_exists="replace", index=False)
         bookings.to_sql("booking_facts", connection, if_exists="replace", index=False)
+        sessions.to_sql(
+            "booking_sessions",
+            connection,
+            if_exists="replace",
+            index=False,
+            dtype={
+                "activity_date": Date(),
+                "start_time": Time(),
+                "end_time": Time(),
+                "participants": Float(),
+            },
+        )
         ads.to_sql("ad_performance", connection, if_exists="replace", index=False)
         weather.to_sql(
             "weather_daily",
@@ -485,14 +713,29 @@ def main():
                 "weather_code": Integer(),
             },
         )
+        holidays.to_sql(
+            "holiday_calendar",
+            connection,
+            if_exists="replace",
+            index=False,
+            dtype={
+                "holiday_date": Date(),
+                "holiday_name": String(),
+                "holiday_type": String(),
+                "region_codes": String(),
+                "nationwide": Boolean(),
+            },
+        )
         quality_frame.to_sql("etl_quality", connection, if_exists="replace", index=False)
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_booking_facts_date ON booking_facts (booking_date)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS idx_booking_sessions_date ON booking_sessions (activity_date)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_ad_performance_period ON ad_performance (period_start, period_end)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS idx_holiday_calendar_date ON holiday_calendar (holiday_date)"))
 
     print(
         "ETL complete: "
-        f"{len(bookings)} booking/activity facts, {len(ads)} ad rows, "
-        f"{len(weather)} weather days loaded to PostgreSQL."
+        f"{len(bookings)} booking/activity facts, {len(sessions)} occupancy sessions, {len(ads)} ad rows, "
+        f"{len(weather)} weather days, {len(holidays)} holiday days loaded to PostgreSQL."
     )
     print(f"Booking dates: {min_date} to {max_date}")
     print(quality_frame[["source", "metric", "value"]].to_string(index=False))

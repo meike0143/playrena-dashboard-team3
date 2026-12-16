@@ -12,6 +12,29 @@ import {
 const API_URL = (env.API_INTERNAL_URL || 'http://api:8000').replace(/\/$/, '');
 const INVALID_CREDENTIALS = 'Username or password is incorrect.';
 
+function currentMonth() {
+	const parts = new Intl.DateTimeFormat('en-CA', {
+		timeZone: 'Europe/Amsterdam',
+		year: 'numeric',
+		month: '2-digit'
+	}).formatToParts(new Date());
+	const year = parts.find((part) => part.type === 'year')?.value;
+	const month = parts.find((part) => part.type === 'month')?.value;
+	return `${year}-${month}`;
+}
+
+function monthBounds(month) {
+	if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+		error(400, 'month must be in YYYY-MM format.');
+	}
+	const [year, monthNumber] = month.split('-').map(Number);
+	const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+	return {
+		start: `${month}-01`,
+		end: `${month}-${String(lastDay).padStart(2, '0')}`
+	};
+}
+
 async function responseError(response, fallback) {
 	const payload = await response.json();
 	error(response.status, payload.detail || fallback);
@@ -40,11 +63,12 @@ export async function load({ fetch, url, cookies, setHeaders }) {
 	}
 	const { username } = await verifyResponse.json();
 
+	const defaultMonth = currentMonth();
+	const month = url.searchParams.get('month') || defaultMonth;
+	const bounds = monthBounds(month);
 	const search = new URLSearchParams();
-	for (const key of ['start_date', 'end_date']) {
-		const value = url.searchParams.get(key);
-		if (value) search.set(key, value);
-	}
+	search.set('start_date', bounds.start);
+	search.set('end_date', bounds.end);
 
 	let dashboardResponse;
 	try {
@@ -59,12 +83,22 @@ export async function load({ fetch, url, cookies, setHeaders }) {
 		await responseError(dashboardResponse, 'Dashboard data is not available.');
 	}
 
+	const dashboard = await dashboardResponse.json();
+	const dataFirstMonth = dashboard.data_period.start.slice(0, 7);
+	const dataLastMonth = dashboard.data_period.end.slice(0, 7);
+	const firstMonth = dataFirstMonth < defaultMonth ? dataFirstMonth : defaultMonth;
+	const lastMonth = dataLastMonth > defaultMonth ? dataLastMonth : defaultMonth;
+	if (month < firstMonth || month > lastMonth) {
+		error(400, `No booking data is available for ${month}.`);
+	}
+
 	return {
 		authenticated: true,
 		username,
-		dashboard: await dashboardResponse.json(),
-		startDate: url.searchParams.get('start_date') || '',
-		endDate: url.searchParams.get('end_date') || ''
+		dashboard,
+		selectedMonth: month,
+		firstMonth,
+		lastMonth
 	};
 }
 
